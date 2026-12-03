@@ -450,14 +450,21 @@ manifest = []
 for n, call_id in enumerate(call_ids, 1):
     fpath = run_dir / f"call_{CYCLE_ID}_{call_id}.json"
     if fpath.exists():
-        manifest.append(
-            {
-                "acd_call_id": call_id,
-                "status": "already_written",
-                "file": fpath.name,
-            }
-        )
-        continue
+        try:
+            saved_status = json.loads(fpath.read_text(encoding="utf-8")).get(
+                "processing_status"
+            )
+        except (OSError, ValueError):
+            saved_status = None
+        if saved_status == "ok":
+            manifest.append(
+                {
+                    "acd_call_id": call_id,
+                    "status": "already_written",
+                    "file": fpath.name,
+                }
+            )
+            continue
     rec = {
         "cycle_id": CYCLE_ID,
         "window_start_utc": start.isoformat(),
@@ -553,6 +560,7 @@ for n, call_id in enumerate(call_ids, 1):
                 len(segs),
                 [x["transcript_status"] for x in rec["segments"]],
             )
+        rec["processing_status"] = row["status"]
         write_atomic(fpath, json.dumps(rec, indent=2))
         row["file"] = fpath.name
     except Exception as e:
@@ -564,7 +572,19 @@ for n, call_id in enumerate(call_ids, 1):
     if n % 25 == 0 or n == len(call_ids):
         logger.info("[%d/%d] calls processed", n, len(call_ids))
 
-man = pd.DataFrame(manifest)
+man = pd.DataFrame(
+    manifest,
+    columns=[
+        "acd_call_id",
+        "status",
+        "playback_http",
+        "segments",
+        "transcribed",
+        "text_lines",
+        "detail",
+        "file",
+    ],
+)
 write_atomic(run_dir / f"manifest_{CYCLE_ID}.csv", man.to_csv(index=False))
 logger.info("Status counts:\n%s", man["status"].value_counts().to_string())
 if "transcribed" in man:
