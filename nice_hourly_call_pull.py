@@ -22,6 +22,7 @@
 # segment list), Interaction Analytics (transcript, one request per
 # segment; a JSON 404 means that segment has no transcript).
 
+import fcntl
 import getpass
 import json
 import logging
@@ -61,12 +62,18 @@ IA_TRANSCRIPT_PATH = "/interaction-analytics-gateway/v2/segments/{segment_id}/an
 
 # Window (UTC). Default: the last full clock hour that ended at least
 # INGEST_LAG_MINUTES ago.
-# Airflow: set END_TIME_UTC from data_interval_end (a naive UTC datetime)
+# Airflow: set END_TIME_UTC to the end of the data hour (with a UTC offset)
 # for repeatable retries.
 LOOKBACK_HOURS = 1
 INGEST_LAG_MINUTES = 30
 ALIGN_TO_HOUR = True
+_end_time_utc = os.getenv("END_TIME_UTC")
 END_TIME_UTC = None
+if _end_time_utc:
+    _parsed_end_time = datetime.fromisoformat(_end_time_utc)
+    if _parsed_end_time.tzinfo is None:
+        raise ValueError("END_TIME_UTC must include a UTC offset")
+    END_TIME_UTC = _parsed_end_time.astimezone(timezone.utc).replace(tzinfo=None)
 METADATA_ENTITY = "recording-interaction-metadata"
 METADATA_VERSION = "12"
 # matching key for customers and prospects
@@ -262,7 +269,17 @@ def extract_metadata(start, end, poll_every=30, timeout_s=1800):
 
 
 meta_path = run_dir / f"metadata_{CYCLE_ID}.csv"
-write_atomic(meta_path, extract_metadata(start, end))
+# Only the Data Extraction stage needs serialization. Other runs can
+# process calls and transcripts concurrently after this lock is released.
+with (out_dir / ".data_extraction.lock").open("a") as lock_file:
+    logger.info("Waiting for the NiCE Data Extraction slot")
+    fcntl.flock(lock_file, fcntl.LOCK_EX)
+    try:
+        write_atomic(meta_path, extract_metadata(start, end))
+    finally:
+        # NiCE also requires at least 30 seconds between extraction requests.
+        time.sleep(30)
+        fcntl.flock(lock_file, fcntl.LOCK_UN)
 meta = pd.read_csv(meta_path, dtype=str, keep_default_na=False)
 logger.info(
     "Saved %s: %d segment rows, %d columns",
@@ -433,14 +450,21 @@ manifest = []
 for n, call_id in enumerate(call_ids, 1):
     fpath = run_dir / f"call_{CYCLE_ID}_{call_id}.json"
     if fpath.exists():
-        manifest.append(
-            {
-                "acd_call_id": call_id,
-                "status": "already_written",
-                "file": fpath.name,
-            }
-        )
-        continue
+        try:
+            saved_status = json.loads(fpath.read_text(encoding="utf-8")).get(
+                "processing_status"
+            )
+        except (OSError, ValueError):
+            saved_status = None
+        if saved_status == "ok":
+            manifest.append(
+                {
+                    "acd_call_id": call_id,
+                    "status": "already_written",
+                    "file": fpath.name,
+                }
+            )
+            continue
     rec = {
         "cycle_id": CYCLE_ID,
         "window_start_utc": start.isoformat(),
@@ -536,6 +560,7 @@ for n, call_id in enumerate(call_ids, 1):
                 len(segs),
                 [x["transcript_status"] for x in rec["segments"]],
             )
+        rec["processing_status"] = row["status"]
         write_atomic(fpath, json.dumps(rec, indent=2))
         row["file"] = fpath.name
     except Exception as e:
@@ -547,7 +572,19 @@ for n, call_id in enumerate(call_ids, 1):
     if n % 25 == 0 or n == len(call_ids):
         logger.info("[%d/%d] calls processed", n, len(call_ids))
 
-man = pd.DataFrame(manifest)
+man = pd.DataFrame(
+    manifest,
+    columns=[
+        "acd_call_id",
+        "status",
+        "playback_http",
+        "segments",
+        "transcribed",
+        "text_lines",
+        "detail",
+        "file",
+    ],
+)
 write_atomic(run_dir / f"manifest_{CYCLE_ID}.csv", man.to_csv(index=False))
 logger.info("Status counts:\n%s", man["status"].value_counts().to_string())
 if "transcribed" in man:
@@ -595,10 +632,11 @@ if len(bad):
 # task fails when `FAIL_ON_ERRORS` is True.
 #
 # ## Airflow notes
-# - Schedule `0 * * * *`. Pass `data_interval_end` as `END_TIME_UTC` for
-#   repeatable retries. Existing call files are skipped on re-run.
-# - Run one cycle at a time per tenant (one active Data Extraction call,
-#   30 s apart).
+# - Schedule `30 * * * *`. Pass data_interval_end minus 30 minutes
+#   as `END_TIME_UTC` for repeatable retries. Existing call files are skipped.
+# - NiCE allows one active Data Extraction call per tenant and requires
+#   30 seconds between extraction calls. A shared file lock serializes only
+#   metadata extraction; later call and transcript work can overlap.
 # - The IA host must be allowlisted on the worker, along with the
 #   login/Data Extraction host and the NiCE S3 bucket the metadata CSV
 #   downloads from.
