@@ -23,6 +23,7 @@ def build_command() -> str:
     """Build the remote command with the scheduled UTC extraction window."""
     command = (
         "source /home/airflow/.bashrc; "
+        "umask 0002; "
         "set -euo pipefail; "
         'if [[ -z "${NICE_ACCESS_KEY_ID:-}" '
         '|| -z "${NICE_ACCESS_KEY_SECRET:-}" ]]; then '
