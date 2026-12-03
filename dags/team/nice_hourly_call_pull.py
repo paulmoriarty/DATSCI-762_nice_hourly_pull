@@ -9,7 +9,7 @@ from airflow.providers.ssh.operators.ssh import SSHOperator
 from airflow.sdk import DAG
 
 SSH_CONN_ID = "ssh_co01svp-tpas01"
-REMOTE_JOB_ROOT = "/work/airflow/jobs/prod/usrhdd/co01svp-tpas01/nice"
+REMOTE_JOB_ROOT = "/work/airflow/jobs/prod/usrhdd/nice"
 REMOTE_PYTHON = "/home/airflow/miniforge3/envs/py312/bin/python"
 PROGRAM = "nice_hourly_call_pull.py"
 
@@ -22,12 +22,12 @@ WINDOW_END_UTC = (
 def build_command() -> str:
     """Build the remote command with the scheduled UTC extraction window."""
     command = (
-        "source /home/airflow/.bashrc; "
+        "source /home/airflow/.bash_profile; "
         "umask 0002; "
         "set -euo pipefail; "
         'if [[ -z "${NICE_ACCESS_KEY_ID:-}" '
         '|| -z "${NICE_ACCESS_KEY_SECRET:-}" ]]; then '
-        'echo "NiCE keys are missing from /home/airflow/.bashrc" >&2; '
+        'echo "NiCE keys are missing from /home/airflow/.bash_profile" >&2; '
         "exit 1; fi; "
         f"cd {shlex.quote(REMOTE_JOB_ROOT)}; "
         f"export END_TIME_UTC={shlex.quote(WINDOW_END_UTC)}; "
