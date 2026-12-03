@@ -24,6 +24,7 @@
 
 import getpass
 import json
+import logging
 import os
 import re
 import time
@@ -34,6 +35,15 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+# Logging: all progress messages go through this logger at INFO level.
+# (Under Airflow the root logger is already configured, so basicConfig
+# is a harmless no-op there.)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger("nice_cxone_hourly_pull")
 
 NICE_ACCESS_KEY_ID = os.getenv("NICE_ACCESS_KEY_ID")
 NICE_ACCESS_KEY_SECRET = os.getenv("NICE_ACCESS_KEY_SECRET")
@@ -73,7 +83,7 @@ IA_PAUSE_SECONDS = 0.5
 # annotation types removed from saved transcripts ([] keeps everything)
 DROP_ANNOTATIONS = ["keywordAnnotation"]
 
-# print a one-line trace for the first few calls
+# log a one-line trace for the first few calls
 TRACE_FIRST_CALLS = 3
 
 # raise at the end if any call hit an error (so Airflow marks the task failed)
@@ -81,7 +91,7 @@ FAIL_ON_ERRORS = True
 
 # **Credentials:** set `NICE_ACCESS_KEY_ID` and `NICE_ACCESS_KEY_SECRET`
 # as environment variables (Airflow: Connection or secrets backend). If
-# unset you are prompted, with hidden input. They are never printed or
+# unset you are prompted, with hidden input. They are never logged or
 # written to files.
 
 
@@ -148,7 +158,7 @@ def api(method, path, base=None, _retry=True, **kw):
 
 
 authenticate()
-print("Auth OK. Output folder:", out_dir)
+logger.info("Auth OK. Output folder: %s", out_dir)
 
 
 # ## 2. Window
@@ -171,8 +181,8 @@ CYCLE_ID = end.strftime("%Y%m%dT%H%M%SZ")
 # <OUTPUT_DIR>/<day>/<hour the data starts>
 run_dir = out_dir / start.strftime("%Y-%m-%d") / start.strftime("%H")
 run_dir.mkdir(parents=True, exist_ok=True)
-print("Window (UTC):", start, "->", end, "| cycle:", CYCLE_ID)
-print("Writing to:", run_dir)
+logger.info("Window (UTC): %s -> %s | cycle: %s", start, end, CYCLE_ID)
+logger.info("Writing to: %s", run_dir)
 
 
 # ## 3. Metadata (one file per cycle)
@@ -228,7 +238,7 @@ def extract_metadata(start, end, poll_every=30, timeout_s=1800):
     )
     if not job_id:
         raise RuntimeError(f"No job id in response: {str(resp)[:300]}")
-    print("Metadata job started:", job_id)
+    logger.info("Metadata job started: %s", job_id)
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         time.sleep(poll_every)
@@ -239,7 +249,7 @@ def extract_metadata(start, end, poll_every=30, timeout_s=1800):
             )
         jb = jr.json()
         status = str(find_key(jb, {"status", "state"}) or "").lower()
-        print("  job status:", status)
+        logger.info("  job status: %s", status)
         if any(w in status for w in ("fail", "cancel", "expire")):
             raise RuntimeError(f"Job ended: {status}")
         url = find_url(jb)
@@ -254,8 +264,11 @@ def extract_metadata(start, end, poll_every=30, timeout_s=1800):
 meta_path = run_dir / f"metadata_{CYCLE_ID}.csv"
 write_atomic(meta_path, extract_metadata(start, end))
 meta = pd.read_csv(meta_path, dtype=str, keep_default_na=False)
-print(
-    f"Saved {meta_path.name}: {len(meta)} segment rows, {len(meta.columns)} columns"
+logger.info(
+    "Saved %s: %d segment rows, %d columns",
+    meta_path.name,
+    len(meta),
+    len(meta.columns),
 )
 
 norm = lambda c: re.sub(r"[^a-z0-9]", "", c.lower())
@@ -267,7 +280,7 @@ SEG_COLUMN = by_norm.get("segmentid")
 assert (
     ID_COLUMN
 ), "ACD Call ID column not found: set ID_COLUMN_NAME to its exact header"
-print("Key column:", ID_COLUMN, "| segment column:", SEG_COLUMN)
+logger.info("Key column: %s | segment column: %s", ID_COLUMN, SEG_COLUMN)
 
 
 # ## 4. One JSON per call
@@ -399,14 +412,16 @@ def meta_rows_by_call():
 
 by_call = meta_rows_by_call()
 call_ids = list(by_call)[:MAX_CALLS] if MAX_CALLS else list(by_call)
-print(f"{len(call_ids)} calls in window")
+logger.info("%d calls in window", len(call_ids))
 
 # Preflight: any HTTP answer (even 401/404) proves the transcript host is
 # reachable; a connection error means a firewall/DNS block.
 try:
     pf = fetch_transcript("00000000-0000-0000-0000-000000000000")
-    print(
-        f"Transcript host reachable: HTTP {pf.status_code} from {IA_API_BASE_URL}"
+    logger.info(
+        "Transcript host reachable: HTTP %s from %s",
+        pf.status_code,
+        IA_API_BASE_URL,
     )
 except requests.exceptions.RequestException as e:
     raise RuntimeError(
@@ -513,9 +528,13 @@ for n, call_id in enumerate(call_ids, 1):
                 "Media Playback returned no segments and metadata has no Segment ID",
             )
         if n <= TRACE_FIRST_CALLS:
-            print(
-                f"trace call {call_id}: playback HTTP {row['playback_http']}, segments {len(segs)}, "
-                f"transcript statuses {[x['transcript_status'] for x in rec['segments']]}"
+            logger.info(
+                "trace call %s: playback HTTP %s, segments %d, "
+                "transcript statuses %s",
+                call_id,
+                row["playback_http"],
+                len(segs),
+                [x["transcript_status"] for x in rec["segments"]],
             )
         write_atomic(fpath, json.dumps(rec, indent=2))
         row["file"] = fpath.name
@@ -526,25 +545,27 @@ for n, call_id in enumerate(call_ids, 1):
         )
     manifest.append(row)
     if n % 25 == 0 or n == len(call_ids):
-        print(f"[{n}/{len(call_ids)}] calls processed")
+        logger.info("[%d/%d] calls processed", n, len(call_ids))
 
 man = pd.DataFrame(manifest)
 write_atomic(run_dir / f"manifest_{CYCLE_ID}.csv", man.to_csv(index=False))
-print(man["status"].value_counts().to_string())
+logger.info("Status counts:\n%s", man["status"].value_counts().to_string())
 if "transcribed" in man:
-    print(
-        f"\nCalls with a transcript: {int((man['transcribed'].fillna(0) > 0).sum())} of {len(man)}"
+    logger.info(
+        "Calls with a transcript: %d of %d",
+        int((man["transcribed"].fillna(0) > 0).sum()),
+        len(man),
     )
 
 
 for p in sorted(run_dir.glob(f"*{CYCLE_ID}*"))[:10]:
-    print(f"{p.stat().st_size:>10,}  {p.name}")
+    logger.info("%10s  %s", f"{p.stat().st_size:,}", p.name)
 
 bad = man[~man["status"].isin(["ok", "already_written"])] if len(man) else man
 if len(bad):
-    print("\nProblems (first of each kind):")
+    logger.info("Problems (first of each kind):")
     for st, g in bad.groupby("status"):
-        print(f"  {st} x{len(g)}: {g['detail'].iloc[0]}")
+        logger.info("  %s x%d: %s", st, len(g), g["detail"].iloc[0])
     if FAIL_ON_ERRORS:
         raise RuntimeError(
             f"{len(bad)} call(s) had errors; see manifest_{CYCLE_ID}.csv"
