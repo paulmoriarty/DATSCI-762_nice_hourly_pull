@@ -17,9 +17,10 @@ with DAG(
     BashOperator(
         task_id="pull_calls",
         bash_command=(
+            "source /home/airflow/.bashrc\n"
             'if [[ -z "${NICE_ACCESS_KEY_ID:-}" '
             '|| -z "${NICE_ACCESS_KEY_SECRET:-}" ]]; then\n'
-            '  echo "NiCE Connection needs a login and password" >&2\n'
+            '  echo "NiCE keys are missing from /home/airflow/.bashrc" >&2\n'
             '  exit 1\n'
             'fi\n'
             "exec /home/airflow/miniforge3/envs/airflow-3.1.6/bin/python "
@@ -27,8 +28,6 @@ with DAG(
             "nice_hourly_call_pull.py"
         ),
         env={
-            "NICE_ACCESS_KEY_ID": "{{ conn.nice_cxone.login }}",
-            "NICE_ACCESS_KEY_SECRET": "{{ conn.nice_cxone.password }}",
             "END_TIME_UTC": (
                 "{{ (data_interval_end - macros.timedelta(minutes=30))"
                 ".in_timezone('UTC').strftime('%Y-%m-%dT%H:%M:%S%z') }}"
