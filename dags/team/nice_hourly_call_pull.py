@@ -1,5 +1,7 @@
 """Run the NiCE CXone call pull for the prior completed UTC hour."""
 
+from datetime import timedelta
+
 import pendulum
 
 from airflow.providers.standard.operators.bash import BashOperator
@@ -10,12 +12,15 @@ with DAG(
     dag_id="nice_hourly_call_pull",
     start_date=pendulum.datetime(2026, 12, 3, tz="UTC"),
     schedule="30 * * * *",
-    catchup=False,
+    catchup=True,
     max_active_runs=4,
     tags=["team", "nice"],
 ) as dag:
     BashOperator(
         task_id="pull_calls",
+        retries=3,
+        retry_delay=timedelta(minutes=10),
+        retry_exponential_backoff=True,
         bash_command=(
             "source /home/airflow/.bashrc\n"
             'if [[ -z "${NICE_ACCESS_KEY_ID:-}" '
