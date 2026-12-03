@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -107,13 +108,16 @@ out_dir.mkdir(parents=True, exist_ok=True)
 
 
 def write_atomic(path, data):
-    tmp = path.with_name(path.name + ".tmp")
-    (
-        tmp.write_bytes(data)
-        if isinstance(data, bytes)
-        else tmp.write_text(data, encoding="utf-8")
-    )
-    tmp.replace(path)
+    """Write data through a unique temporary file in the same directory."""
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        if isinstance(data, bytes):
+            tmp.write_bytes(data)
+        else:
+            tmp.write_text(data, encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 session = requests.Session()
