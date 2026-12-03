@@ -22,6 +22,7 @@
 # segment list), Interaction Analytics (transcript, one request per
 # segment; a JSON 404 means that segment has no transcript).
 
+import fcntl
 import getpass
 import json
 import logging
@@ -268,7 +269,17 @@ def extract_metadata(start, end, poll_every=30, timeout_s=1800):
 
 
 meta_path = run_dir / f"metadata_{CYCLE_ID}.csv"
-write_atomic(meta_path, extract_metadata(start, end))
+# Only the Data Extraction stage needs serialization. Other runs can
+# process calls and transcripts concurrently after this lock is released.
+with (out_dir / ".data_extraction.lock").open("a") as lock_file:
+    logger.info("Waiting for the NiCE Data Extraction slot")
+    fcntl.flock(lock_file, fcntl.LOCK_EX)
+    try:
+        write_atomic(meta_path, extract_metadata(start, end))
+    finally:
+        # NiCE also requires at least 30 seconds between extraction requests.
+        time.sleep(30)
+        fcntl.flock(lock_file, fcntl.LOCK_UN)
 meta = pd.read_csv(meta_path, dtype=str, keep_default_na=False)
 logger.info(
     "Saved %s: %d segment rows, %d columns",
@@ -604,7 +615,8 @@ if len(bad):
 # - Schedule `30 * * * *`. Pass data_interval_end minus 30 minutes
 #   as `END_TIME_UTC` for repeatable retries. Existing call files are skipped.
 # - NiCE allows one active Data Extraction call per tenant and requires
-#   30 seconds between extraction calls; overlapping DAG runs can conflict.
+#   30 seconds between extraction calls. A shared file lock serializes only
+#   metadata extraction; later call and transcript work can overlap.
 # - The IA host must be allowlisted on the worker, along with the
 #   login/Data Extraction host and the NiCE S3 bucket the metadata CSV
 #   downloads from.
