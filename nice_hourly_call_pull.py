@@ -61,12 +61,18 @@ IA_TRANSCRIPT_PATH = "/interaction-analytics-gateway/v2/segments/{segment_id}/an
 
 # Window (UTC). Default: the last full clock hour that ended at least
 # INGEST_LAG_MINUTES ago.
-# Airflow: set END_TIME_UTC from data_interval_end (a naive UTC datetime)
+# Airflow: set END_TIME_UTC to the end of the data hour (with a UTC offset)
 # for repeatable retries.
 LOOKBACK_HOURS = 1
 INGEST_LAG_MINUTES = 30
 ALIGN_TO_HOUR = True
+_end_time_utc = os.getenv("END_TIME_UTC")
 END_TIME_UTC = None
+if _end_time_utc:
+    _parsed_end_time = datetime.fromisoformat(_end_time_utc)
+    if _parsed_end_time.tzinfo is None:
+        raise ValueError("END_TIME_UTC must include a UTC offset")
+    END_TIME_UTC = _parsed_end_time.astimezone(timezone.utc).replace(tzinfo=None)
 METADATA_ENTITY = "recording-interaction-metadata"
 METADATA_VERSION = "12"
 # matching key for customers and prospects
@@ -595,10 +601,10 @@ if len(bad):
 # task fails when `FAIL_ON_ERRORS` is True.
 #
 # ## Airflow notes
-# - Schedule `0 * * * *`. Pass `data_interval_end` as `END_TIME_UTC` for
-#   repeatable retries. Existing call files are skipped on re-run.
-# - Run one cycle at a time per tenant (one active Data Extraction call,
-#   30 s apart).
+# - Schedule `30 * * * *`. Pass data_interval_end minus 30 minutes
+#   as `END_TIME_UTC` for repeatable retries. Existing call files are skipped.
+# - NiCE allows one active Data Extraction call per tenant and requires
+#   30 seconds between extraction calls; overlapping DAG runs can conflict.
 # - The IA host must be allowlisted on the worker, along with the
 #   login/Data Extraction host and the NiCE S3 bucket the metadata CSV
 #   downloads from.
